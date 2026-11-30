@@ -1,12 +1,15 @@
-# SPPF-20261117 与动态上采样的组合实验
+# SPPF-20261117 与 P3 动态上采样的组合实验
 
-本轮优先候选是 **原 SPPF + P3 路径 DySample**；另提供 **原 SPPF + P4/P3 两级 DySample**。
+本分支的组合方案是 **原 SPPF + P3 路径 DySample**。
+两级方案单独位于 `SPPF-DySample-P4P3-20261201` 分支；两个分支均使用
+`ultralytics/cfg/models/11/yolo11n-visdrone-sppf-dysample.yaml` 作为组合训练入口，请在对应工作树运行。
 两者均已实现并完成 CPU 工程验证，**尚无 VisDrone 全量训练结果，不能据此声称 mAP 提升或组合最优**。
 目标是检验上下文来源选择与上采样位置学习能否互补，优先改善组合效果。
 
-日期：2026-12-01。本地分支：`SPPF-DySample-20261201`。
-工作目录：`C:/Users/Administrator/yolov11n_VisDrone/.worktrees/SPPF-DySample-20261201`。
-从本地 `main` 的 `55989f76c1e85c192ba12cb3e533e3de842a2301` 新建工作树；
+日期：2026-12-01。本地分支：`SPPF-DySample-P3-20261201`。
+工作目录：`C:/Users/Administrator/yolov11n_VisDrone/.worktrees/SPPF-DySample-P3-20261201`。
+从本地 `main` 的 `55989f76c1e85c192ba12cb3e533e3de842a2301` 新建工作树后，快进到
+`SPPF-DySample-20261201` 的 `374c7a6a3863d2d7f1910419594dcd07b9491588`，再拆分本分支配置。
 SPPF 来源为 `SPPF-20261117` 的 `809c94906e47f2ce218cf5b9bb19de56188de4fb`。
 只交付本地分支，不推送、不创建 PR。
 
@@ -32,7 +35,7 @@ SPPF 来源为 `SPPF-20261117` 的 `809c94906e47f2ce218cf5b9bb19de56188de4fb`。
 
 网页检索工具本轮未返回可读内容；以下通过直接读取 arXiv 原文、作者官方代码和 PyTorch 官方文档核验。
 这是一组针对机制的文献核对，不是截至本日的穷尽检索，也不据此主张首创。
-原始阅读材料保存在忽略目录 `runs/research/`。
+原始阅读材料保存在原组合工作树的忽略目录 `../SPPF-DySample-20261201/runs/research/`。
 
 | 来源                                                                                                        | 实际核验                                    | 与现有 SPPF 的联系及本轮用途                                                                                              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -64,7 +67,7 @@ P5 C3k2 → 原 distinct SPPF → 原 C2PSA → 上采样至 P4 → 原 Concat/C
                                          原 Concat/C3k2 → 原检测头
 ```
 
-首选配置只替换整体第 14 层，即 `head[3]`。两级配置同时替换第 11、14 层，即 `head[0]`、`head[3]`。
+本分支配置只替换整体第 14 层，即 `head[3]`；第 11 层仍为 nearest 上采样。
 层索引、通道数、三尺度检测头和原预训练参数位置均保持一致。
 DySample 根据输入特征预测 `2 × 4 × 2² = 32` 个偏移通道，以双线性采样输出两倍尺寸。
 初始化是标准差 0.001 的小随机权重，接近双线性上采样，**不等于原 nearest 初始化**，因此加入 bilinear 对照。
@@ -79,22 +82,21 @@ DySample 在半精度输入下使用 FP32 坐标与采样，输出转回输入 d
 新增类放在既有 `conv.py`，解析器只注入输入通道，不重复缩放通道，也不为单模型添加特殊训练入口。
 本轮 Python 净增 82 行，其中包含复用原 SPPF 的 30 行与 DySample/注册的 52 行；
 现有 `nn.Upsample` 不包含可训练偏移，不能通过删除代码实现该实验。原生模型 YAML 不支持继承，
-保留基线、原 SPPF 和两个候选配置，而不引入配置解析框架。
+本分支保留基线、原 SPPF 和 P3 组合配置。本次拆分仅调整 YAML 和本报告，Python 实现沿用原组合分支。
 
-| 配置（位于 `ultralytics/cfg/models/11/`）  | 用途                            | 从 YAML 构建的参数量 | 官方权重加载后的参数量 |
-| ------------------------------------------ | ------------------------------- | -------------------: | ---------------------: |
-| `yolo11n-visdrone-baseline.yaml`           | 原始 SiLU 基线                  |            2,591,790 |              2,607,070 |
-| `yolo11n-visdrone-sppf-distinct.yaml`      | 复现旧 SPPF，Identity           |            2,591,790 |              2,607,070 |
-| `yolo11n-visdrone-sppf-dysample.yaml`      | 优先候选：SPPF + P3 DySample    |            2,595,918 |              2,611,198 |
-| `yolo11n-visdrone-sppf-dysample-p4p3.yaml` | 扩展候选：SPPF + P4/P3 DySample |            2,604,142 |              2,619,422 |
+| 配置（位于 `ultralytics/cfg/models/11/`） | 用途                       | 从 YAML 构建的参数量 | 官方权重加载后的参数量 |
+| ----------------------------------------- | -------------------------- | -------------------: | ---------------------: |
+| `yolo11n-visdrone-baseline.yaml`          | 原始 SiLU 基线             |            2,591,790 |              2,607,070 |
+| `yolo11n-visdrone-sppf-distinct.yaml`     | 复现旧 SPPF，Identity      |            2,591,790 |              2,607,070 |
+| `yolo11n-visdrone-sppf-dysample.yaml`     | 本分支：SPPF + P3 DySample |            2,595,918 |              2,611,198 |
 
 加载器恢复官方分类塔宽度后参数量会变化，必须采用同一统计口径。
-P3 方案新增 4,128 参数，两级方案新增 12,352 参数；这不代表相同幅度的时延或显存增长。
+本分支新增 4,128 参数；这不代表相同幅度的时延或显存增长。
 
 ## 消融与训练
 
 先比较以下四组：激活匹配的基线 B、旧 SPPF S、DySample D、组合 SD。
-随后用 bilinear 对照区分普通插值变化与学习偏移的贡献，再比较两级方案。
+随后用 bilinear 对照区分普通插值变化与学习偏移的贡献，再与 `SPPF-DySample-P4P3-20261201` 分支比较。
 
 | 组别 | SPPF 长参数行末尾 `distinct_pool` | 第 14 层                      | SPPF.cv1 激活 |
 | ---- | --------------------------------- | ----------------------------- | ------------- |
@@ -126,7 +128,7 @@ for distinct in (False, True):
         YAML.save(output / name, cfg)
 ```
 
-两级 DySample 的单项对照使用两级候选 YAML，并把 `backbone[9][3][-1]` 改为 False。
+以上六组只改变第 14 层，第 11 层均保持 nearest 上采样。
 标准 SiLU 基线直接使用交付的 baseline YAML；不要将 B 误标成标准 YOLO11n。
 
 在用户原 CUDA 训练环境中运行。先把 `VD_DATA`、`VD_TRAIN_CFG`、`VD_WEIGHTS` 分别设为
@@ -174,6 +176,12 @@ PyTorch 官方说明 CUDA `grid_sample` 的反向可能不确定；固定 seed/`
 
 ## 已完成的工程检查
 
+本次拆分已独立验证：DySample 仅位于第 14 层，SPPF 保留 Identity 与 distinct_pool，参数量为 2,595,918。
+128×192 输入输出形状为 `(1, 14, 504)` 且数值有限；Python 源码与原组合分支逐字节一致，两个文档代码块语法及六组消融配置检查通过。
+
+以下详细记录继承自原组合分支，覆盖 P3 和两级方案；表中标为 P3 的检查不代表已验证两级方案的同一功能。
+原始检查文件保留在 `../SPPF-DySample-20261201/runs/validation/`，没有复制到本分支工作树。
+
 环境：Windows，Python 3.12.2，PyTorch 2.15.0+cpu，Xeon E3-1270 v6，4 线程。
 系统识别 RTX 5060，但当前两个 Python 环境的 torch 均不能使用 CUDA。
 检查过的项目/相邻数据路径没有 VisDrone，F:/datasets 仅发现 COCO2017。本轮没有下载或启动全量训练。
@@ -214,14 +222,14 @@ P3 组合五步合成检测损失约为 27.39、28.19、21.72、16.34、16.73。
 原 SPPF 的 13×13 unfold 在 640 输入 FP32 下仅展开张量约 33 MiB/样本，此成本仍存在。
 通用 FLOPs 统计可能漏掉 unfold/scatter/grid_sample，不能只靠参数量或导出日志中的 GFLOPs 评价开销。
 
-原始记录在 `runs/validation/results.json`、`export.json`、`p4p3.json`；
+原始记录在 `../SPPF-DySample-20261201/runs/validation/` 下的 `results.json`、`export.json`、`p4p3.json`；
 `capture.py`、`verify.py`、`export.py`、`p4p3.py` 保留本地复核步骤，均在忽略目录内，不新增项目测试框架。
 静态检查使用 Ruff 0.14.1 的 docs 工作流规则、Prettier 3.9.9 和 `git diff --check`。
 
 文档生成器在 Windows 上产生的无关 mkdocs 导航改动已还原。
 首次导出跟随权重的 `pt_path` 写入了旧验证目录
 `../_validation_20261117/yolo11n.torchscript`；该路径可能覆盖既有临时导出，未修改 `.pt` 权重或旧分支源码。
-随后修正本地导出脚本，最终产物位于本工作树 `runs/validation/sppf-dysample.torchscript`。
+随后修正本地导出脚本，最终产物位于 `../SPPF-DySample-20261201/runs/validation/sppf-dysample.torchscript`。
 
 ## DySample 上游许可
 
