@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 __all__ = (
@@ -18,6 +19,7 @@ __all__ = (
     "ConvTranspose",
     "DWConv",
     "DWConvTranspose2d",
+    "DySample",
     "Focus",
     "GhostConv",
     "Index",
@@ -269,6 +271,54 @@ class ConvTranspose(nn.Module):
             (torch.Tensor): Output tensor.
         """
         return self.act(self.conv_transpose(x))
+
+
+class DySample(nn.Module):
+    """Grouped dynamic upsampling with the LP formulation from https://arxiv.org/abs/2308.15085.
+
+    Predict offsets on the coarse feature map, then sample a bilinear surface. Sampling uses float32 for half-precision
+    inputs to preserve coordinate accuracy. The output retains the input dtype and channel count.
+    """
+
+    def __init__(self, c1: int, scale: int = 2, groups: int = 4):
+        """Initialize the static-scope DySample variant.
+
+        Args:
+            c1 (int): Number of input channels, divisible by groups.
+            scale (int): Positive integer upsampling factor.
+            groups (int): Number of independent sampling groups.
+        """
+        super().__init__()
+        if scale < 1 or groups < 1 or c1 % groups:
+            raise ValueError("DySample requires a positive scale and groups dividing the input channels")
+        self.scale = scale
+        self.groups = groups
+        self.offset = nn.Conv2d(c1, 2 * groups * scale * scale, 1)
+        nn.init.normal_(self.offset.weight, std=0.001)
+        nn.init.zeros_(self.offset.bias)
+        phase = (torch.arange(scale, dtype=torch.float32) - (scale - 1) / 2) / scale
+        position = torch.stack((phase.repeat(scale, 1), phase[:, None].repeat(1, scale)))
+        self.register_buffer("init_pos", position.reshape(2, 1, -1).repeat(1, groups, 1).reshape(1, -1, 1, 1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Upsample a BCHW tensor using learned grouped sampling coordinates."""
+        b, c, h, w = x.shape
+        dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
+        offset = (self.offset(x).to(dtype) * 0.25 + self.init_pos.to(dtype)).reshape(b, 2, -1, h, w)
+        rows = torch.arange(h, dtype=dtype, device=x.device) + 0.5
+        cols = torch.arange(w, dtype=dtype, device=x.device) + 0.5
+        grid = torch.stack((cols[None, :].expand(h, -1), rows[:, None].expand(-1, w)))[None, :, None]
+        size = torch.stack((cols[-1] + 0.5, rows[-1] + 0.5)).reshape(1, 2, 1, 1, 1)
+        grid = F.pixel_shuffle((2 * (grid + offset) / size - 1).reshape(b, -1, h, w), self.scale)
+        grid = grid.reshape(b, 2, self.groups, h * self.scale, w * self.scale).permute(0, 2, 3, 4, 1)
+        y = F.grid_sample(
+            x.to(dtype).reshape(b * self.groups, c // self.groups, h, w),
+            grid.reshape(b * self.groups, h * self.scale, w * self.scale, 2),
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=False,
+        )
+        return y.reshape(b, c, h * self.scale, w * self.scale).to(x.dtype)
 
 
 class Focus(nn.Module):
