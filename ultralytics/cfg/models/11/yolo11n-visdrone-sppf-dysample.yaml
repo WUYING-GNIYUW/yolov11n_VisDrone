@@ -1,5 +1,5 @@
 # Ultralytics AGPL-3.0 License - https://ultralytics.com/license
-# Original SPPF-20261117 (Identity activation) plus DySample on the P3 upsampling path.
+# Original SPPF-20261117 (Identity activation) plus DySample on both P4 and P3 upsampling paths.
 nc: 10
 scale: n
 scales:
@@ -19,7 +19,7 @@ backbone:
   - [-1, 2, C2PSA, [1024]]
 
 head:
-  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [-1, 1, DySample, [2, 4]]
   - [[-1, 6], 1, Concat, [1]]
   - [-1, 2, C3k2, [512, False]]
   - [-1, 1, DySample, [2, 4]]
