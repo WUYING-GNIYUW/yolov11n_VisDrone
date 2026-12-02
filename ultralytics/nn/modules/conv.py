@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 __all__ = (
@@ -622,14 +623,32 @@ class Concat(nn.Module):
         d (int): Dimension along which to concatenate tensors.
     """
 
-    def __init__(self, dimension=1):
+    def __init__(self, dimension=1, exchange=False):
         """Initialize Concat module.
 
         Args:
             dimension (int): Dimension along which to concatenate tensors.
+            exchange (bool): Exchange coarse means between two equal-width P2 sources while preserving cell details.
         """
         super().__init__()
         self.d = dimension
+        if exchange:
+            if dimension != 1:
+                raise ValueError("Coarse exchange requires channel concatenation (dimension=1)")
+            self.forward = self._forward_exchange
+
+    def _forward_exchange(self, x: list[torch.Tensor]) -> torch.Tensor:
+        """Apply equal and opposite coarse-cell updates to [upsampled semantic, lateral] features before concatenation."""
+        if len(x) != 2 or x[0].shape != x[1].shape or x[0].shape[-2] % 2 or x[0].shape[-1] % 2:
+            raise ValueError("Coarse exchange requires two matching BCHW tensors with even spatial dimensions")
+        semantic, lateral = (t.float() if t.dtype in (torch.float16, torch.bfloat16) else t for t in x)
+        coarse = F.avg_pool2d(lateral, 2)
+        difference = coarse - F.avg_pool2d(semantic, 2)
+        detail = lateral - F.interpolate(coarse, scale_factor=2, mode="nearest")
+        activity = F.avg_pool2d(detail.abs().mean(1, keepdim=True), 2)
+        rate = 0.5 * activity / (activity + difference.abs().mean(1, keepdim=True) + 1e-6)
+        update = F.interpolate(rate * difference, scale_factor=2, mode="nearest").to(x[0].dtype)
+        return torch.cat((x[0] + update, x[1] - update), 1)
 
     def forward(self, x: list[torch.Tensor]):
         """Concatenate input tensors along specified dimension.
