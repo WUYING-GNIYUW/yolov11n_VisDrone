@@ -1078,6 +1078,7 @@ class C3k2(C2f):
         attn: bool = False,
         g: int = 1,
         shortcut: bool = True,
+        paired_response: bool = False,
     ):
         """Initialize C3k2 module.
 
@@ -1090,6 +1091,7 @@ class C3k2(C2f):
             attn (bool): Whether to use attention blocks.
             g (int): Groups for convolutions.
             shortcut (bool): Whether to use shortcut connections.
+            paired_response (bool): Use shared positive/negative bottleneck responses conditioned on the bypass.
         """
         super().__init__(c1, c2, n, shortcut, g, e)
         self.m = nn.ModuleList(
@@ -1103,6 +1105,16 @@ class C3k2(C2f):
             else Bottleneck(self.c, self.c, shortcut, g)
             for _ in range(n)
         )
+        if paired_response:
+            self.forward = self.forward_split = self._forward_paired
+
+    def _forward_paired(self, x: torch.Tensor) -> torch.Tensor:
+        """Retain the odd response of each block around the bypass, sharing one batch normalization update."""
+        y = list(self.cv1(x).split((self.c, self.c), 1))
+        for block in self.m:
+            positive, negative = block(torch.cat((y[0] + y[-1], y[0] - y[-1]), 0)).chunk(2, 0)
+            y.append((positive - negative) * 0.5)
+        return self.cv2(torch.cat(y, 1))
 
 
 class C3k(C3):
