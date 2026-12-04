@@ -628,7 +628,7 @@ class Concat(nn.Module):
 
         Args:
             dimension (int): Dimension along which to concatenate tensors.
-            exchange (bool): Exchange coarse means between equal-width sources before concatenation.
+            exchange (bool): Exchange coarse features through a shared cross-source channel affinity.
             conservative (bool): Reassemble the first source with guidance from the second, preserving 2x2 means.
         """
         super().__init__()
@@ -644,17 +644,26 @@ class Concat(nn.Module):
             self.transport_gain = nn.Parameter(torch.zeros(1))
 
     def _forward_exchange(self, x: list[torch.Tensor]) -> torch.Tensor:
-        """Apply equal and opposite coarse-cell updates to two equal-width sources."""
+        """Exchange coarse channel fluxes in both directions while retaining each source's subcell details."""
         if len(x) != 2 or x[0].shape != x[1].shape or x[0].shape[-2] % 2 or x[0].shape[-1] % 2:
             raise ValueError("Coarse exchange requires two matching BCHW tensors with even spatial dimensions")
         semantic, lateral = (t.float() if t.dtype in (torch.float16, torch.bfloat16) else t for t in x)
         coarse = F.avg_pool2d(lateral, 2)
-        difference = coarse - F.avg_pool2d(semantic, 2)
+        source = F.avg_pool2d(semantic, 2)
         detail = lateral - F.interpolate(coarse, scale_factor=2, mode="nearest")
         activity = F.avg_pool2d(detail.abs().mean(1, keepdim=True), 2)
-        rate = 0.5 * activity / (activity + difference.abs().mean(1, keepdim=True) + 1e-6)
-        update = F.interpolate(rate * difference, scale_factor=2, mode="nearest").to(x[0].dtype)
-        return torch.cat((x[0] + update, x[1] - update), 1)
+        rate = 0.25 * activity / (activity + activity.mean((-2, -1), keepdim=True) + 1e-6)
+        semantic_flat, lateral_flat = source.flatten(2), coarse.flatten(2)
+        query = F.normalize(semantic_flat - semantic_flat.mean(-1, keepdim=True), dim=-1, eps=1e-6)
+        key = F.normalize(lateral_flat - lateral_flat.mean(-1, keepdim=True), dim=-1, eps=1e-6)
+        weights = torch.bmm(query, key.transpose(1, 2)).clamp_min(0)
+        degree = torch.maximum(weights.sum(2).amax(1), weights.sum(1).amax(1)).clamp_min(1)
+        weights = weights / degree[:, None, None]
+        update = torch.bmm(weights, lateral_flat) - weights.sum(2, keepdim=True) * semantic_flat
+        feedback = torch.bmm(weights.transpose(1, 2), semantic_flat) - weights.sum(1).unsqueeze(-1) * lateral_flat
+        update = F.interpolate(rate * update.reshape_as(source), scale_factor=2, mode="nearest").to(x[0].dtype)
+        feedback = F.interpolate(rate * feedback.reshape_as(coarse), scale_factor=2, mode="nearest").to(x[1].dtype)
+        return torch.cat((x[0] + update, x[1] + feedback), 1)
 
     def _forward_conservative(self, x: list[torch.Tensor]) -> torch.Tensor:
         """Reassemble semantic features locally while preserving each 2x2 coarse mean."""

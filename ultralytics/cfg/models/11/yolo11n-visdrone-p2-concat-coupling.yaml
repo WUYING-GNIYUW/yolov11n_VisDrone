@@ -1,5 +1,5 @@
 # Ultralytics AGPL-3.0 License - https://ultralytics.com/license
-# VisDrone P2 plus P3 conservative reassembly and P2 coarse exchange.
+# Concat-Coupling-20261204: P3 conservative reassembly and P2 cross-channel flux exchange.
 nc: 10
 scales:
   n: [0.50, 0.25, 1024]
@@ -32,6 +32,6 @@ head:
   - [-1, 2, C3k2, [1024, True]] # 22: original P5/32
 
   - [16, 1, nn.Upsample, [None, 2, "nearest"]] # 23: append P2 without changing the original PAN
-  - [[-1, 2], 1, Concat, [1, True, False]] # 24: P2 coarse exchange
+  - [[-1, 2], 1, Concat, [1, True, False]] # 24: P2 cross-channel flux exchange
   - [-1, 2, C3k2, [256, False]] # 25: P2/4, 64 channels
   - [[25, 16, 19, 22], 1, Detect, [nc]] # 26: Detect(P2, P3, P4, P5)
