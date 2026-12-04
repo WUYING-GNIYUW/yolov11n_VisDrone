@@ -628,7 +628,7 @@ class Concat(nn.Module):
 
         Args:
             dimension (int): Dimension along which to concatenate tensors.
-            exchange (bool): Exchange coarse means between equal-width sources before concatenation.
+            exchange (bool): Sequentially mix coarse means while preserving recoverable source details.
             conservative (bool): Reassemble the first source with guidance from the second, preserving 2x2 means.
         """
         super().__init__()
@@ -644,17 +644,20 @@ class Concat(nn.Module):
             self.transport_gain = nn.Parameter(torch.zeros(1))
 
     def _forward_exchange(self, x: list[torch.Tensor]) -> torch.Tensor:
-        """Apply equal and opposite coarse-cell updates to two equal-width sources."""
+        """Apply two convex coarse updates with a rate recoverable from unchanged lateral details."""
         if len(x) != 2 or x[0].shape != x[1].shape or x[0].shape[-2] % 2 or x[0].shape[-1] % 2:
             raise ValueError("Coarse exchange requires two matching BCHW tensors with even spatial dimensions")
         semantic, lateral = (t.float() if t.dtype in (torch.float16, torch.bfloat16) else t for t in x)
         coarse = F.avg_pool2d(lateral, 2)
-        difference = coarse - F.avg_pool2d(semantic, 2)
+        source = F.avg_pool2d(semantic, 2)
         detail = lateral - F.interpolate(coarse, scale_factor=2, mode="nearest")
         activity = F.avg_pool2d(detail.abs().mean(1, keepdim=True), 2)
-        rate = 0.5 * activity / (activity + difference.abs().mean(1, keepdim=True) + 1e-6)
-        update = F.interpolate(rate * difference, scale_factor=2, mode="nearest").to(x[0].dtype)
-        return torch.cat((x[0] + update, x[1] - update), 1)
+        rate = 0.5 * activity / (activity + activity.mean((-2, -1), keepdim=True) + 1e-6)
+        update = rate * (coarse - source)
+        feedback = rate * (source + update - coarse)
+        update = F.interpolate(update, scale_factor=2, mode="nearest").to(x[0].dtype)
+        feedback = F.interpolate(feedback, scale_factor=2, mode="nearest").to(x[1].dtype)
+        return torch.cat((x[0] + update, x[1] + feedback), 1)
 
     def _forward_conservative(self, x: list[torch.Tensor]) -> torch.Tensor:
         """Reassemble semantic features locally while preserving each 2x2 coarse mean."""
