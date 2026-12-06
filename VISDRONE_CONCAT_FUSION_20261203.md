@@ -356,3 +356,92 @@ model = YOLO("ultralytics/cfg/models/11/yolo11n-visdrone-p2-concat-lifting.yaml"
 
 Checkpoint 必须配合生成它的代码分支使用；同名 Concat 类在两个实验分支中的算法不同，`.pt` 不独立携带 Python 源码。
 优先训练 A，再独立测试 B；这只是基于成本与约束的实验顺序，不是已知精度排名。
+
+## 13. 2026-12-06 集成方案与分阶段验证
+
+集成工作树分支为 `codex/concat-coupling-visdrone-20261206`，从 `origin/main` 创建后合入实际基线
+`Concat-Coupling-20261204@810668085dc3`，合并提交为 `05b957061`。原始基线 YAML 保留作对照，最终模型另用
+`yolo11n-visdrone-p2-concat-coupling-dysample.yaml`。
+
+### 核心机制与张量路径
+
+核心 YAML 的 P3 conservative Concat 位于层 15，P2 双向 exchange 位于层 24，P2 C3k2 位于层 25，Detect 位于层 26。
+输入仍是 P3 上采样语义与 Backbone P2 横向特征，输出检测层仍为 P2/P3/P4/P5，stride 为 `[4, 8, 16, 32]`。
+
+`Concat._forward_conservative` 用 P2 横向特征计算局部权重，对 P3 粗尺度邻域重组，并减去每个 2×2 单元内的更新均值。
+该节点保留其语义输入的单元均值，初始化增益为零。`Concat._forward_exchange` 则对 P3 与 P2 做 2×2 平均池化，按空间中心化的
+通道向量建立非负交叉通道关联，再用关联矩阵及其转置产生等量异号更新。更新由 P2 单元内细节活动调节，并在单元内广播，
+因此交换前的两路单元内细节保留；两源与全部通道的合计值在每个粗网格位置守恒，单个通道值不守恒。矩阵运算和更新均留在
+自动求导图中。集成没有改写这个函数、交换率或 P2 层连接。
+
+### 候选取舍
+
+| 候选                                           | 实际改动和作用                                                                                             | 与核心机制的关系及现有证据                                                                                                                                                                       | 本次处理                                             |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `Concat-Coupling-20261204`                     | P3 零单元均值的语义重组，加上 P2 粗尺度双源交叉通道守恒交换                                                | 代码同时保留两路特征及其梯度，供 P2/P3 细节检测头使用                                                                                                                                            | 作为集成基线，原 YAML 保留                           |
+| `C3k2-20261202`                                | 在现有 C3k2 中加入 `paired_response`，每个 Bottleneck 计算 `0.5 * (f(a+b) - f(a-b))`，试图强化旁路条件响应 | 输入尺寸和输出通道兼容。此运算发生在 `cv1` 投影和通道切分之后，切分不再对应 Concat 的两个原始来源；旁路 `a,b` 仍保留。它会改变耦合特征的后续梯度和 BN 统计，是否有利需用核心基线上的单项消融确认 | 保留为待验证候选，默认配置不启用                     |
+| `SPPF-DySample-P3-20261201` 中的 DySample      | 用学习偏移和双线性取样替代 P3 路最近邻上采样                                                               | 形状、通道和层索引都兼容。原始分支输出可能改变 2×2 粗均值，直接接入会改变 P3 conservative 所保护的基准均值                                                                                       | 适配后纳入，动态细节按单元去均值并加回最近邻基准     |
+| `SPPF-DySample-P3-20261201` 中的 distinct SPPF | 在嵌套池化尺度中逐次选择尚未用过的最大值                                                                   | 不与 P2 exchange 发生结构冲突，但会通过 `unfold` 改写 P5 池化来源，并增加临时窗口张量。既有训练同时启用了 distinct SPPF 和 DySample，没有隔离单项成本与效果                                      | 暂不纳入，待单独测量准确率、显存和速度               |
+| FYH 外部 UGS 适配                              | 修改回归支持点、定位交叉熵、熵项、特征扰动细化、Detect 回归 bias 和解码                                    | 它不是 YAML 层。外部适配器自行运行模型、分配目标、计算 loss 和 decode；接入当前公开训练/验证路径需同时修改 `DetectionModel`、Detect 解码和 `v8DetectionLoss`，不能仅靠复用 Concat 输出解决       | 暂不移植，保留独立候选，待架构选定后做损失与解码消融 |
+
+DySample 的适配输出为 `nearest(x) + sampled - nearest(avg_pool(sampled))`。这样每个 2×2 输出单元保留原 P3 输入均值，
+动态取样只改变单元内细节，后续 P3 conservative 仍满足其原来的粗均值条件。P2 exchange 仍收到两个 64 通道、同空间尺寸的输入，
+无层索引变化，也没有在 Concat 前后 detach 或绕开 exchange。该适配改变了 DySample 的低频输出，后续实验要单独记录这一实现定义。
+
+### 候选实验记录
+
+现有记录都不是核心交换机制上的组合实验，不能用来宣称最终组合的 mAP 改善。
+
+- C3k2 分支用普通 P2 Concat、`pretrained=false`、350 epoch scratch 训练，完成 350/350 epoch。GPU1 test-dev 记录为 mAP50 `0.300337`、mAP50-95 `0.166283`。模型同时加入 P2 和 paired response，没有 paired-response 单项或 Concat-Coupling 组合结果。
+- SPPF-DySample-P3 记录用 350 epoch scratch，完成 342 epoch，最佳 epoch 为 279；val mAP50 `0.33529`、mAP50-95 `0.18696`，test mAP50 `0.27443`、mAP50-95 `0.15146`。该配置包含 distinct SPPF、DySample 和 P3/P4/P5 检测头，没有 P2 exchange。
+- FYH UGS 记录用标准 `yolo11n.yaml`、`pretrained=false`、350 epoch scratch，最佳 epoch 为 311；val mAP50 `0.33525`、mAP50-95 `0.18812`，test mAP50 `0.27400`、mAP50-95 `0.15011`。它没有当前四尺度 Concat-Coupling 检测头。
+- Concat-Coupling 原报告包含构图、数值不变量、梯度、CPU BF16、导出和成本检查，没有该核心 YAML 的完整 VisDrone 训练精度记录。
+
+### 本分支实际验证
+
+运行环境为 Python 3.10、PyTorch 2.5.1+cu118，`torch.cuda.is_available()` 为 `False`，NVIDIA 驱动不可用。
+
+| 阶段           | 检查                                                                         | 结果                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 原始基线       | `DetectionModel` 构图、stride、合成单目标 `v8DetectionLoss`、反传和 SGD 更新 | 构建通过，stride `[4,8,16,32]`；box/cls/dfl loss 为 `6.06215/5.63158/4.20976`；P2 exchange 输出梯度范数 `0.33265`，有限                                                              |
+| DySample 单元  | 输出形状、2×2 均值、offset 反传                                              | `[2,8,8,10] → [2,8,16,20]`；FP32 最大单元均值误差 `2.38e-7`；offset 梯度有限且非零                                                                                                   |
+| 集成模型       | 构图、真实检测 criterion、反传、SGD 更新、推理和关键连接                     | stride `[4,8,16,32]`；loss 为 `6.14147/5.72934/4.34419`；DySample/P3 conservative/P2 exchange 输出依次为 `[1,128,16,16]`、`[1,256,16,16]`、`[1,128,32,32]`，三个节点梯度均有限且非零 |
+| 均值与交换路径 | P3 conservative 均值、P2 exchange 单元细节和两源总通量                       | P3 单元均值误差 `0`；P2 原路细节误差 `2.38e-7`；两源全通道总通量误差 `7.15e-7`                                                                                                       |
+| 推理与混合精度 | 128×128 CPU 推理、CPU BF16 autocast                                          | 推理输出 `[1,14,1360]`；检测特征为 P2 `[1,64,32,32]`、P3 `[1,64,16,16]`、P4 `[1,128,8,8]`、P5 `[1,256,4,4]`；BF16 输出有限                                                           |
+| 模型容量       | 参数计数                                                                     | 核心基线 `2,704,345`；集成版 `2,708,473`，DySample 增加 `4,128` 个参数                                                                                                               |
+
+合成 criterion/SGD 检查只验证训练路径和梯度，不代表真实训练指标。当前没有核心基线、DySample 单项和组合版的同协议 mAP、GPU 显存或速度数据，也没有完成全量训练。短训练参数与根 `AGENTS.md` 的默认值不同，已按该文件要求请求确认；未确认前不启动训练。
+
+### 文件与复现入口
+
+集成修改位于 `ultralytics/nn/modules/conv.py`、`ultralytics/nn/modules/__init__.py`、`ultralytics/nn/tasks.py` 和新的集成 YAML。
+YOLO11n 训练记录回调 `ultralytics/utils/callbacks/yolo11n_log.py` 及 `callbacks/base.py` 注册也带入新分支，继续向
+`/root/home/2112406148/ultralytics/my_logs/<branch>_<YYYYMMDD>.txt` 追加完整启动参数、优化器组、每 10 epoch 指标和最佳权重。
+`docs/en/reference/nn/modules/conv.md` 与生成的 callback API reference、`mkdocs.yml` 导航同步更新。
+
+完整 VisDrone 训练沿用 2026-11-20 配置，在本集成 worktree 根目录运行。模型参数指向 YAML，因此 `pretrained` 必须给出权重路径，
+布尔值 `True` 不会自动加载 YOLO11n checkpoint：
+
+```bash
+yolo detect train \
+    model=ultralytics/cfg/models/11/yolo11n-visdrone-p2-concat-coupling-dysample.yaml \
+    data=/root/home/2112406148/FYH/training_20261124_gpu1/data/VisDrone.yaml \
+    epochs=150 patience=0 batch=16 imgsz=640 device=0 workers=8 \
+    pretrained=/root/home/2112406148/ultralytics/weights/yolo11n.pt cls_remap=True optimizer=auto seed=0 deterministic=True \
+    close_mosaic=10 amp=True max_det=902 \
+    project=runs/visdrone_concat_coupling_dysample_150e_b16_seed0 \
+    name=seed0 exist_ok=False
+```
+
+训练后的 val 复现命令：
+
+```bash
+yolo detect val \
+    model=runs/visdrone_concat_coupling_dysample_150e_b16_seed0/seed0/weights/best.pt \
+    data=/root/home/2112406148/FYH/training_20261124_gpu1/data/VisDrone.yaml \
+    split=val imgsz=640 batch=16 device=0 conf=0.001 iou=0.7 max_det=902 rect=True
+```
+
+后续消融先以同一 checkpoint 来源和训练参数比较核心 YAML 与 `+DySample`，再单独接入 `paired_response`，随后隔离 distinct SPPF。
+UGS 应在前述网络结构确定后作为独立 loss/decode 因子评估。每项至少使用相同的三个 seed，并报告 mAP50、mAP50-95、每类 AP、
+小目标召回、显存峰值和 640×640 batch=1 的推理耗时；本轮没有这些组合精度结论。

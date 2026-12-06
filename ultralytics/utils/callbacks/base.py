@@ -5,6 +5,11 @@ from collections import defaultdict
 from copy import deepcopy
 from importlib import import_module
 
+from .yolo11n_log import on_fit_epoch_end as log_yolo11n_fit_epoch_end
+from .yolo11n_log import on_model_save as log_yolo11n_model_save
+from .yolo11n_log import on_train_end as log_yolo11n_train_end
+from .yolo11n_log import on_train_start as log_yolo11n_train_start
+
 # Trainer callbacks ----------------------------------------------------------------------------------------------------
 
 
@@ -127,16 +132,16 @@ default_callbacks = {
     # Run in trainer
     "on_pretrain_routine_start": [on_pretrain_routine_start],
     "on_pretrain_routine_end": [on_pretrain_routine_end],
-    "on_train_start": [on_train_start],
+    "on_train_start": [on_train_start, log_yolo11n_train_start],
     "on_train_epoch_start": [on_train_epoch_start],
     "on_train_batch_start": [on_train_batch_start],
     "optimizer_step": [optimizer_step],
     "on_before_zero_grad": [on_before_zero_grad],
     "on_train_batch_end": [on_train_batch_end],
     "on_train_epoch_end": [on_train_epoch_end],
-    "on_fit_epoch_end": [on_fit_epoch_end],  # fit = train + val
-    "on_model_save": [on_model_save],
-    "on_train_end": [on_train_end],
+    "on_fit_epoch_end": [on_fit_epoch_end, log_yolo11n_fit_epoch_end],  # fit = train + val
+    "on_model_save": [on_model_save, log_yolo11n_model_save],
+    "on_train_end": [on_train_end, log_yolo11n_train_end],
     "on_params_update": [on_params_update],
     "teardown": [teardown],
     # Run in validator
@@ -196,8 +201,10 @@ def add_integration_callbacks(instance):
     # Load training callbacks
     if "Trainer" in instance.__class__.__name__:
         from .platform import callbacks as platform_cb
+        from .yolo11n_log import callbacks as yolo11n_log_cb
 
         callbacks_list.append(platform_cb)
+        callbacks_list.append(yolo11n_log_cb)
         # Read settings per trainer so settings.update() between trainings in one process takes effect
         for key in ("clearml", "comet", "dvc", "mlflow", "raytune", "tensorboard", "wandb"):
             if SETTINGS[key] is True:

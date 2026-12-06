@@ -843,6 +843,7 @@ nav:
               - raytune: reference/utils/callbacks/raytune.md
               - tensorboard: reference/utils/callbacks/tensorboard.md
               - wb: reference/utils/callbacks/wb.md
+              - yolo11n_log: reference/utils/callbacks/yolo11n_log.md
           - checks: reference/utils/checks.md
           - cpu: reference/utils/cpu.md
           - dist: reference/utils/dist.md

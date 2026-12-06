@@ -36,6 +36,10 @@ keywords: Ultralytics, convolution modules, Conv, LightConv, GhostConv, YOLO, de
 
 <br><br><hr><br>
 
+## ::: ultralytics.nn.modules.conv.DySample
+
+<br><br><hr><br>
+
 ## ::: ultralytics.nn.modules.conv.Focus
 
 <br><br><hr><br>
