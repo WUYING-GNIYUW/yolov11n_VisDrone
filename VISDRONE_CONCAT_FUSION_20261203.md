@@ -445,3 +445,29 @@ yolo detect val \
 后续消融先以同一 checkpoint 来源和训练参数比较核心 YAML 与 `+DySample`，再单独接入 `paired_response`，随后隔离 distinct SPPF。
 UGS 应在前述网络结构确定后作为独立 loss/decode 因子评估。每项至少使用相同的三个 seed，并报告 mAP50、mAP50-95、每类 AP、
 小目标召回、显存峰值和 640×640 batch=1 的推理耗时；本轮没有这些组合精度结论。
+
+## 14. C3k2 paired-response 消融分支
+
+分支为 `codex/concat-coupling-c3k2-ablation-20261206`，以 `codex/concat-coupling-visdrone-20261206` 的已验证集成为基础。
+新增模型 YAML `yolo11n-visdrone-p2-concat-coupling-dysample-paired-response.yaml` 只在第 25 层 P2 C3k2 开启
+`paired_response=True`；P2 exchange、DySample、P3 conservative、其他 C3k2 和 Detect 连接保持相同。
+
+该消融复用 `C3k2-20261202` 的原始 paired-response 算法，比较它放在 Concat-Coupling 后的增量效果。C3k2 的 `cv1` 先混合
+128 个 P2 输入通道再拆成两个 32 通道隐藏分支，因此隐藏分支不等同于 exchange 输出中的 64 通道 P3、P2 来源组。
+此配置检验的是耦合特征上的 paired response，不宣称来源对齐。若该消融有效，再单独开发来源感知投影版本，避免把两种改动合并成一个因素。
+
+运行消融时，以 `yolo11n-visdrone-p2-concat-coupling-dysample.yaml` 为对照，只替换 `model` 路径，并保持数据、权重来源、超参数和
+随机种子一致。paired-response 路径将正负输入沿 batch 合并后送入 Bottleneck，共用参数与一次 BN 更新；参数量不变，P2 Bottleneck 的
+计算和激活内存会增加。
+
+本分支验证环境为 Python 3.10、PyTorch 2.5.1+cu118，CUDA 不可用。
+
+| 检查       | 结果                                                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 配置与权重 | 两个 YAML 均通过解析与构建；集成版 state_dict 严格加载到消融版，所有键匹配                                                           |
+| 输出尺度   | stride `[4, 8, 16, 32]`；128×128 推理输出 `[1, 14, 1360]`                                                                            |
+| 训练路径   | seed 0 合成单目标 `v8DetectionLoss`、反传及一次 SGD 更新通过；P2 exchange 输出梯度范数 `0.33986`，P2 C3k2 输出投影梯度范数 `3.13344` |
+| 模型容量   | 消融版与集成版均为 `2,708,473` 参数                                                                                                  |
+| 静态检查   | Ruff、Ruff format、Python 编译、YAML 解析、参考文档生成和 `git diff --check` 通过                                                    |
+
+这些结果验证结构和梯度路径，没有实际数据训练、mAP、GPU 显存或速度结论。
